@@ -1,0 +1,97 @@
+services:
+  olivetin:
+    image: jamesread/olivetin:3000.24.0
+    container_name: olivetin
+    restart: unless-stopped
+    user: "1000:1000"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        if [ ! -f /config/config.yaml ]; then
+          echo "Initializing OliveTin admin..."
+          PASS="$$(head -c 24 /dev/urandom | base64 | tr -d '\n')"
+          mkdir -p /tmp/olivetin-bootstrap
+          cat > /tmp/olivetin-bootstrap/config.yaml <<'YAML'
+        listenAddressSingleHTTPFrontend: 127.0.0.1:1342
+        logLevel: WARN
+        actions:
+          - title: bootstrap
+            shell: "true"
+        YAML
+          /usr/bin/OliveTin -configdir /tmp/olivetin-bootstrap >/tmp/olivetin-bootstrap.log 2>&1 &
+          BPID=$$!
+          for i in $$(seq 1 30); do
+            if curl -fsS http://127.0.0.1:1342/readyz >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          RESP="$$(curl -sS -H 'Content-Type: application/json' -d "{\"password\":\"$$PASS\"}" http://127.0.0.1:1342/api/PasswordHash)"
+          HASH="$$(printf '%s' "$$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hash"])')"
+          kill "$$BPID" 2>/dev/null || true
+          wait "$$BPID" 2>/dev/null || true
+          cat > /config/config.yaml.tmp <<YAML
+        listenAddressSingleHTTPFrontend: 0.0.0.0:1337
+        logLevel: INFO
+        authRequireGuestsToLogin: true
+        authLocalUsers:
+          enabled: true
+          users:
+            - username: admin
+              usergroup: admins
+              password: "$$HASH"
+        defaultPermissions:
+          view: false
+          exec: false
+          logs: false
+          kill: false
+        accessControlLists:
+          - name: admins
+            matchUsergroups: ["admins"]
+            addToEveryAction: true
+            policy:
+              showDiagnostics: true
+              showLogList: true
+            permissions:
+              view: true
+              exec: true
+              logs: true
+              kill: true
+        actions:
+          - title: "Hello world"
+            shell: echo "Hello from OliveTin"
+            icon: smile
+        YAML
+          chmod 600 /config/config.yaml.tmp
+          printf '%s\n' "$$PASS" > /config/initial_admin_password.tmp
+          chmod 600 /config/initial_admin_password.tmp
+          mv /config/initial_admin_password.tmp /config/initial_admin_password
+          mv /config/config.yaml.tmp /config/config.yaml
+          echo "Initial admin password written to /config/initial_admin_password"
+        fi
+        exec /usr/bin/OliveTin -configdir /config
+    ports:
+      - "18103:1337"
+    environment:
+      - "TZ=Asia/Shanghai"
+    volumes:
+      - "/Volume1/DockerAppData/olivetin/config:/config"
+    security_opt:
+      - "no-new-privileges:true"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:1337/readyz || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
+
+x-app-meta:
+  web:
+    port: 18103
+    protocol: http
